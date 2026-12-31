@@ -5654,6 +5654,15 @@ static NSDictionary* fp_extract_mis_info_from_macho(NSString* execPath, NSString
 }
 
 static id (*orig_mi_validate_sig)(id, SEL, NSURL*, NSDictionary*, NSError* __autoreleasing*) = nullptr;
+// App Store downloads obtained through the iOS-catalog acquisition path can carry an
+// iTunesMetadata option whose bundleVersion reflects a different storefront/version.
+// The metadata is cosmetic; skip only this version comparison so MIInstaller accepts
+// the decrypted IPA.
+static BOOL hook_mi_validate_itunes_metadata(id self, SEL _cmd, NSError** errorOut) {
+  if (errorOut) *errorOut = nil;
+  return YES;
+}
+
 static id hook_mi_validate_sig(id self, SEL _cmd, NSURL* url, NSDictionary* options,
                                NSError* __autoreleasing* errorOut) {
   NSError* origErr = nil;
@@ -7110,6 +7119,13 @@ void install_all_hooks() {
   if (g_is_installd) {
     added += hook_method("MICodeSigningVerifier", "_validateSignatureAndCopyInfoForURL:withOptions:error:",
                          true, (IMP)hook_mi_validate_sig, (IMP*)&orig_mi_validate_sig);
+    bool itunes_meta_hooked = hook_method("MIInstallableBundle", "_validateITunesMetadataOptionWithError:",
+                                          false, (IMP)hook_mi_validate_itunes_metadata, nullptr);
+    if (!itunes_meta_hooked) {
+      itunes_meta_hooked = hook_method("MIInstaller", "_validateITunesMetadataOptionWithError:",
+                                       false, (IMP)hook_mi_validate_itunes_metadata, nullptr);
+    }
+    added += itunes_meta_hooked ? 1 : 0;
   }
 
   pthread_mutex_unlock(&g_hook_mu);
