@@ -511,6 +511,15 @@ id dict_get_ci(NSDictionary* dict, NSString* key) {
   return nil;
 }
 
+static bool url_is_rui_settings_request(NSString* urlStr) {
+  if (![urlStr isKindOfClass:[NSString class]]) return false;
+  NSURL* u = [NSURL URLWithString:urlStr];
+  return ([[u.host lowercaseString] isEqualToString:@"gsa.apple.com"] &&
+          [u.path hasPrefix:@"/appleid/settings/"]);
+}
+static NSString* rui_ios_client_info(void) {
+  return @"<iPhone14,7> <iPhone OS;27.2.1;24B156> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+}
 void apply_gsa_identity_to_mreq(NSMutableURLRequest* mreq, NSDictionary* hdrs, const char* tag) {
   if (!mreq) return;
   NSString* urlStr = mreq.URL.absoluteString;
@@ -532,7 +541,13 @@ void apply_gsa_identity_to_mreq(NSMutableURLRequest* mreq, NSDictionary* hdrs, c
       ![did isKindOfClass:[NSString class]] || did.length == 0) {
     return;
   }
-  [mreq setValue:ci forHTTPHeaderField:@"X-MMe-Client-Info"];
+  if (url_is_rui_settings_request(urlStr)) {
+    [mreq setValue:rui_ios_client_info() forHTTPHeaderField:@"X-MMe-Client-Info"];
+    // 无效的 X-Apple-GS-Token 在 iOS 客户端路径会触发 401“无法连接至 iCloud”。
+    [mreq setValue:nil forHTTPHeaderField:@"X-Apple-GS-Token"];
+  } else {
+    [mreq setValue:ci forHTTPHeaderField:@"X-MMe-Client-Info"];
+  }
   [mreq setValue:did forHTTPHeaderField:@"X-Mme-Device-Id"];
   [mreq setValue:did forHTTPHeaderField:@"X-Apple-I-Provisioning-Device-Id"];
   if (isIcloud) {
@@ -1611,30 +1626,26 @@ static void align_webview_request(NSMutableURLRequest* req) {
 
 static void (*orig_ak_srl_sign_req)(id, SEL, NSMutableURLRequest*) = nullptr;
 static void hook_ak_srl_sign_req(id self, SEL _cmd, NSMutableURLRequest* req) {
-  if (orig_ak_srl_sign_req) orig_ak_srl_sign_req(self, _cmd, req);
   align_webview_request(req);
+  if (orig_ak_srl_sign_req) orig_ak_srl_sign_req(self, _cmd, req);
 }
 
 // Verified iOS 27 ABI: completionHandler is void (^)(BOOL success, NSError *error)
 static void (*orig_ak_srl_sign_req_comp)(id, SEL, NSMutableURLRequest*, void (^)(BOOL, NSError*)) = nullptr;
 static void hook_ak_srl_sign_req_comp(id self, SEL _cmd, NSMutableURLRequest* req,
                                       void (^completion)(BOOL, NSError*)) {
+  align_webview_request(req);
   if (orig_ak_srl_sign_req_comp) {
-    void (^cb)(BOOL, NSError*) = completion ? [completion copy] : nil;
-    orig_ak_srl_sign_req_comp(self, _cmd, req, ^(BOOL ok, NSError* err) {
-      if (ok) align_webview_request(req);
-      if (cb) cb(ok, err);
-    });
+    orig_ak_srl_sign_req_comp(self, _cmd, req, completion);
   } else {
-    align_webview_request(req);
     if (completion) completion(YES, nil);
   }
 }
 
 static void (*orig_ak_srl_sign_common)(id, SEL, NSMutableURLRequest*) = nullptr;
 static void hook_ak_srl_sign_common(id self, SEL _cmd, NSMutableURLRequest* req) {
-  if (orig_ak_srl_sign_common) orig_ak_srl_sign_common(self, _cmd, req);
   align_webview_request(req);
+  if (orig_ak_srl_sign_common) orig_ak_srl_sign_common(self, _cmd, req);
 }
 
 static void (*orig_rui_load_req)(id, SEL, NSMutableURLRequest*) = nullptr;
