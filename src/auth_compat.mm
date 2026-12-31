@@ -3255,6 +3255,56 @@ static void hook_purchase_proto_handle(id self, SEL _cmd, id task, id metrics, i
       origComp(urlAction);
     };
 
+    // App updates: appstored asks /up/updateProduct with the Mac-spoofed store session, which Apple
+    // rejects as "Fairplay 故障" (status -9999) and the App Store quietly reverts the button. Fetch
+    // the owned app through the Configurator instead and hand its songList answer to the handler.
+    NSString* updPath = pathCopy;
+    NSArray* updSongs = [decodedObj isKindOfClass:[NSDictionary class]]
+        ? ((NSDictionary*)decodedObj)[@"songList"] : nil;
+    if (g_is_appstored && [updPath isEqualToString:@"/up/updateProduct"] &&
+        [decodedObj isKindOfClass:[NSDictionary class]] &&
+        !([updSongs isKindOfClass:[NSArray class]] && updSongs.count > 0)) {
+      uint64_t itemId = 0;
+      uint64_t dsid = 0;
+      NSString* sf = nil;
+      NSString* xtok = nil;
+      NSString* cookieRaw = nil;
+      dd_extract_buy_context_from_task(task, &itemId, nullptr, &dsid, nullptr, &sf, &xtok,
+                                       &cookieRaw, nullptr);
+      if (itemId > 0 && orig_purchase_proto_handle) {
+        logf("updateProduct failed item=%llu -> Configurator acquire", static_cast<unsigned long long>(itemId));
+        id selfStrong = self;
+        id taskStrong = task;
+        id metricsStrong = metrics;
+        id origDecoded = decodedObj;
+        NSString* sfStrong = [sf copy];
+        NSString* xtokStrong = [xtok copy];
+        NSString* ckStrong = [cookieRaw copy];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+          @autoreleasepool {
+            NSDictionary* answer = answer_for_redownload(itemId, dsid, nil, sfStrong, xtokStrong, ckStrong);
+            NSDictionary* synthDict = answer[@"obj"];
+            NSData* synthData = answer[@"data"];
+            if (synthDict && synthData.length > 0) {
+              adopt_configurator_reply(taskStrong, synthData, synthDict, itemId, false);
+              NSArray* songs = [synthDict[@"songList"] isKindOfClass:[NSArray class]]
+                  ? (NSArray*)synthDict[@"songList"] : nil;
+              logf("updateProduct Configurator fallback OK item=%llu songs=%lu bytes=%lu",
+                   static_cast<unsigned long long>(itemId), static_cast<unsigned long>(songs.count),
+                   static_cast<unsigned long>(synthData.length));
+              dd_fairplay_prefetch(synthDict);
+              orig_purchase_proto_handle(selfStrong, _cmd, taskStrong, metricsStrong, synthDict, wrapped);
+            } else {
+              logf("updateProduct Configurator fallback miss item=%llu", static_cast<unsigned long long>(itemId));
+              orig_purchase_proto_handle(selfStrong, _cmd, taskStrong, metricsStrong,
+                                         synthDict ?: origDecoded, wrapped);
+            }
+          }
+        });
+        return;
+      }
+    }
+
     if (g_is_appstored && dd_is_buy_path(path) && httpSt == 500 &&
         ![decodedObj isKindOfClass:[NSDictionary class]]) {
       uint64_t itemId = 0;
