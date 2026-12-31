@@ -1108,7 +1108,7 @@ static NSData* hook_ak_public_aps_token(id self, SEL _cmd) {
   }
   id q_obj = object_getIvar(self, q_ivar);
   if (!q_obj) return orig_ak_public_aps_token ? orig_ak_public_aps_token(self, _cmd) : nil;
-  dispatch_queue_t q = (dispatch_queue_t)q_obj;
+  dispatch_queue_t q = (__bridge dispatch_queue_t)q_obj;
   __block bool has_conn = false;
   __block bool has_tok = false;
   SEL pub_sel = sel_registerName("publicToken");
