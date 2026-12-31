@@ -2411,6 +2411,25 @@ static id rewrite_store_request(id req) {
     return mreq;
   }
 
+  // 1b) Subscription offers: the bag marks /offers/device as an Absinthe request on the buy
+  //     hosts, but accountsd sends it without X-MMe-Nas-Qualify (AMS' own signer isn't hooked).
+  //     Sign the exact body through idroid-nacd, as the prefpane/loginDelegates hooks do.
+  NSString* hostLow = host.lowercaseString;
+  if (([hostLow isEqualToString:@"buy.itunes.apple.com"] ||
+       [hostLow hasSuffix:@"-buy.itunes.apple.com"]) &&
+      [path isEqualToString:@"/commerce/account/subscription/offers/device"]) {
+    if ([urlReq valueForHTTPHeaderField:@"X-MMe-Nas-Qualify"] != nil) return req;
+    NSMutableURLRequest* mreq = [urlReq mutableCopy];
+    if (!mreq) return req;
+    NSData* sig = fetch_nac_relay_sig(mreq.HTTPBody ?: [NSData data]);
+    if (sig.length > 0) {
+      [mreq setValue:[sig base64EncodedStringWithOptions:0] forHTTPHeaderField:@"X-MMe-Nas-Qualify"];
+    }
+    logf("rewrite offers/device NAC sig=%lu body=%lu", static_cast<unsigned long>(sig.length),
+         static_cast<unsigned long>(mreq.HTTPBody.length));
+    return mreq;
+  }
+
   // 2) Store auth: /auth/v1/native -> /auth/v1/native/fast + MacAppStore (dt:1) UA
   if ([host caseInsensitiveCompare:@"auth.itunes.apple.com"] != NSOrderedSame) return req;
   if (![path isEqualToString:@"/auth/v1/native"]) return req;
